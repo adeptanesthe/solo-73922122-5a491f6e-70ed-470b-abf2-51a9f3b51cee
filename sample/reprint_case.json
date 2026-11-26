@@ -1,0 +1,66 @@
+{
+  "gray_png": "sample/reprint_gray.png",
+  "sample_png": "sample/reprint_sample.png",
+  "width": 64,
+  "height": 64,
+  "boxes": [
+    [
+      8,
+      62,
+      14,
+      63
+    ],
+    [
+      15,
+      63,
+      21,
+      64
+    ]
+  ],
+  "nominals": [
+    240,
+    100
+  ],
+  "scenario_low": {
+    "min_tol": [
+      2,
+      2
+    ],
+    "expect": {
+      "t1": 8,
+      "t2": 6,
+      "count1": 17,
+      "count2": 13,
+      "product": 221
+    }
+  },
+  "scenario_high": {
+    "min_tol": [
+      10,
+      2
+    ],
+    "expect": {
+      "t1": 11,
+      "t2": 4,
+      "count1": 23,
+      "count2": 9,
+      "product": 207
+    }
+  },
+  "scenario_unmet": {
+    "min_tol": [
+      15,
+      2
+    ]
+  },
+  "scenario_bad_nominal": {
+    "nominals": [
+      200,
+      100
+    ],
+    "min_tol": [
+      2,
+      2
+    ]
+  }
+}

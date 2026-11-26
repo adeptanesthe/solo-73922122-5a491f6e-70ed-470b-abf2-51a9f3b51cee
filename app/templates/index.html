@@ -65,6 +65,12 @@
   .uploader { border:1px dashed var(--line); border-radius:9px; padding:16px; text-align:center; }
   .uploader input { display:none; }
   .uploader label { color:var(--text); margin:0; cursor:pointer; }
+  select { width:100%; background:#0d1322; border:1px solid var(--line); color:var(--text);
+           border-radius:6px; padding:7px 9px; font-size:13px; }
+  .row4 { display:grid; grid-template-columns:repeat(4,1fr); gap:5px; }
+  .row2 { display:grid; grid-template-columns:1fr 1fr; gap:5px; }
+  .boxgrid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:8px; }
+  .boxgrid input { padding:5px 6px; font-size:12px; }
 </style>
 </head>
 <body>
@@ -122,6 +128,58 @@
         <span><span class="swatch" style="background:#ffaa00"></span>条带首个变色点</span>
       </div>
     </div>
+
+    <div class="card">
+      <h2>5. 补晒旧版 · 双工位平涂容差</h2>
+      <p class="muted" style="font-size:12px;margin:0 0 8px;">
+        需会话原图 ≤ 64×64。上传与原版同尺寸的<b>纯黑白留样 PNG</b>；两个工位框不重叠，
+        各填标称灰度与工位最小容差。框内灰度在标称值两侧等宽浮动（0–255 整数），
+        框外沿用原图，容差内任意一对灰度整图扩散后都须逐像素复现留样。
+      </p>
+      <div class="uploader">
+        <input id="sampleFile" type="file" accept="image/png" />
+        <label for="sampleFile">点击上传留样黑白 PNG</label>
+      </div>
+      <div id="sampleInfo" class="muted" style="font-size:12px;margin-top:6px;"></div>
+      <label>拖拽模式（在右侧图上拖出矩形）</label>
+      <select id="dragMode">
+        <option value="force">强制色（第 3 节）</option>
+        <option value="box1">工位框 1（蓝）</option>
+        <option value="box2">工位框 2（红）</option>
+      </select>
+      <div class="boxgrid">
+        <div>
+          <label>工位框 1（蓝）x0 y0 x1 y1</label>
+          <div class="row4">
+            <input id="b1x0" type="number" min="0" placeholder="x0" />
+            <input id="b1y0" type="number" min="0" placeholder="y0" />
+            <input id="b1x1" type="number" min="0" placeholder="x1" />
+            <input id="b1y1" type="number" min="0" placeholder="y1" />
+          </div>
+          <label>标称灰度 / 最小容差</label>
+          <div class="row2">
+            <input id="b1n" type="number" min="0" max="255" placeholder="如 100" />
+            <input id="b1m" type="number" min="0" placeholder="如 2" />
+          </div>
+        </div>
+        <div>
+          <label>工位框 2（红）x0 y0 x1 y1</label>
+          <div class="row4">
+            <input id="b2x0" type="number" min="0" placeholder="x0" />
+            <input id="b2y0" type="number" min="0" placeholder="y0" />
+            <input id="b2x1" type="number" min="0" placeholder="x1" />
+            <input id="b2y1" type="number" min="0" placeholder="y1" />
+          </div>
+          <label>标称灰度 / 最小容差</label>
+          <div class="row2">
+            <input id="b2n" type="number" min="0" max="255" placeholder="如 170" />
+            <input id="b2m" type="number" min="0" placeholder="如 2" />
+          </div>
+        </div>
+      </div>
+      <button class="primary" id="btnReprintSolve" style="width:100%;margin-top:8px;">求解两工位容差档位</button>
+      <div id="reprintResult"></div>
+    </div>
   </aside>
 
   <main>
@@ -129,6 +187,7 @@
       <button data-view="out" class="active">二值成稿</button>
       <button data-view="force">强制色叠加</button>
       <button data-view="gray">原始灰度</button>
+      <button data-view="sample">留样</button>
       <button data-view="pending">被拒候选稿</button>
     </div>
     <div id="messages"></div>
@@ -150,6 +209,7 @@ let state = null;
 let view = "out";
 let imgCache = {};
 let drag = null;
+let lastReused = false;
 
 function msg(kind, html) {
   const el = document.createElement("div");
@@ -200,9 +260,39 @@ async function refresh(sess) {
        ${r.resume_start !== null ? `· 续算起点行 ${r.resume_start}（0基）· 改动行 ${r.changed_rows.join(",")}` : "· 全量从头抖动"}
        <br/>缓存驻留 ${r.buffer_stats.resident_rows}/${r.buffer_stats.capacity} 行
      </div>`).join("");
+  // 补晒旧版状态
+  const rp = state.reprint;
+  $("sampleInfo").textContent = rp && rp.has_sample
+    ? `留样已登记（${rp.sample_size[0]}×${rp.sample_size[1]} 纯黑白）`
+    : "尚未上传留样（需与会话原图同尺寸、≤64×64、纯黑白）";
+  if (rp && rp.boxes) {
+    const ids = ["b1x0","b1y0","b1x1","b1y1","b2x0","b2y0","b2x1","b2y1"];
+    const vals = [...rp.boxes[0], ...rp.boxes[1]];
+    ids.forEach((id, i) => { $(id).value = vals[i]; });
+    $("b1n").value = rp.nominals[0]; $("b2n").value = rp.nominals[1];
+    $("b1m").value = rp.min_tol[0]; $("b2m").value = rp.min_tol[1];
+  }
+  renderReprint();
   // 图像
   imgCache = {};
   await drawView();
+}
+
+function renderReprint() {
+  const el = $("reprintResult");
+  const rp = state && state.reprint;
+  if (!rp) { el.innerHTML = ""; return; }
+  if (rp.result) {
+    const r = rp.result;
+    el.innerHTML = `<div class="msg ok">✅ 已定档：工位1 容差 <b>±${r.t1}</b>
+      （灰度 ${r.range1[0]}–${r.range1[1]}，${r.count1} 个）· 工位2 容差 <b>±${r.t2}</b>
+      （灰度 ${r.range2[0]}–${r.range2[1]}，${r.count2} 个）· 乘积 <b>${r.product}</b>
+      ${lastReused ? "<br/>（仅改最小容差：复用已有图像比对结论重选）" : ""}</div>`;
+  } else if (rp.error) {
+    el.innerHTML = `<div class="msg bad">⛔ 无解，旧结果已撤下。<br/>${rp.error.message}</div>`;
+  } else {
+    el.innerHTML = "";
+  }
 }
 
 async function drawView() {
@@ -212,6 +302,7 @@ async function drawView() {
     gray: `/api/session/${sid}/image/gray`,
     out: `/api/session/${sid}/image/out`,
     force: `/api/session/${sid}/image/force`,
+    sample: `/api/session/${sid}/reprint/sample/image`,
     pending: `/api/session/${sid}/pending/image`,
   };
   const cv = $("canvas"), ov = $("overlay");
@@ -222,6 +313,10 @@ async function drawView() {
   let key = view;
   if (view === "pending" && !state.pending) {
     msg("info", "当前没有被拒绝的候选稿，显示二值成稿。");
+    key = "out";
+  }
+  if (view === "sample" && !(state.reprint && state.reprint.has_sample)) {
+    msg("info", "当前没有已登记的留样，显示二值成稿。");
     key = "out";
   }
   try {
@@ -265,6 +360,18 @@ function drawOverlay() {
       ctx.stroke();
     }
   }
+  // 补晒旧版：两个工位框（蓝=工位1，红=工位2）
+  for (const [prefix, color, label] of [["b1", "#4080ff", "工位1"], ["b2", "#ff5050", "工位2"]]) {
+    const v = [prefix+"x0", prefix+"y0", prefix+"x1", prefix+"y1"].map(id => parseInt($(id).value, 10));
+    if (v.every(Number.isFinite) && v[2] > v[0] && v[3] > v[1]) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(v[0] + 0.5, v[1] + 0.5, v[2] - v[0], v[3] - v[1]);
+      ctx.fillStyle = color;
+      ctx.font = "11px sans-serif";
+      ctx.fillText(label, v[0] + 2, Math.max(10, v[1] - 3));
+    }
+  }
   // 拖拽矩形
   if (drag) {
     ctx.strokeStyle = "#ffd23d";
@@ -303,12 +410,24 @@ window.addEventListener("mouseup", async () => {
   if (!drag) return;
   const d = drag; drag = null;
   if (Math.abs(d.x1 - d.x0) < 1 && Math.abs(d.y1 - d.y0) < 1) { drawOverlay(); return; }
+  const x0 = Math.min(d.x0, d.x1), x1 = Math.max(d.x0, d.x1) + 1;
+  const y0 = Math.min(d.y0, d.y1), y1 = Math.max(d.y0, d.y1) + 1;
+  const dragMode = $("dragMode").value;
+  if (dragMode === "box1" || dragMode === "box2") {
+    const p = dragMode === "box1" ? "b1" : "b2";
+    $(p + "x0").value = x0; $(p + "y0").value = y0;
+    $(p + "x1").value = x1; $(p + "y1").value = y1;
+    $("rectInfo").textContent = `已填入${dragMode === "box1" ? "工位框1（蓝）" : "工位框2（红）"}：` +
+      `[${x0},${y0}]–[${x1},${y1}]`;
+    drawOverlay();
+    return;
+  }
   const mode = document.querySelector("input[name=mode]:checked").value;
   try {
     const data = await api(`/api/session/${state.session_id}/force`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ x0: d.x0, y0: d.y0, x1: d.x1 + 1, y1: d.y1 + 1, mode }),
+      body: JSON.stringify({ x0, y0, x1, y1, mode }),
     });
     await refresh(data.session);
     const r = data.result;
@@ -391,6 +510,62 @@ $("btnDownload").addEventListener("click", () => {
   if (!state) { msg("bad", "请先上传图像。"); return; }
   window.location = `/api/session/${state.session_id}/download`;
 });
+
+// ---------------------------------------------------------------- 补晒旧版
+$("sampleFile").addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  if (!state) { msg("bad", "请先上传会话原图。"); return; }
+  const fd = new FormData(); fd.append("sample", f);
+  try {
+    const data = await api(`/api/session/${state.session_id}/reprint/sample`,
+      { method: "POST", body: fd });
+    lastReused = false;
+    await refresh(data.session);
+    msg("ok", "留样已登记。换留样会撤下旧求解结果与缓存的比对结论。");
+  } catch (err) { msg("bad", err.message); }
+});
+
+$("btnReprintSolve").addEventListener("click", async () => {
+  if (!state) { msg("bad", "请先上传会话原图。"); return; }
+  const num = (id) => {
+    const v = parseInt($(id).value, 10);
+    if (!Number.isFinite(v)) throw new Error(`参数 ${id} 未填或非法`);
+    return v;
+  };
+  let body;
+  try {
+    body = {
+      boxes: [
+        [num("b1x0"), num("b1y0"), num("b1x1"), num("b1y1")],
+        [num("b2x0"), num("b2y0"), num("b2x1"), num("b2y1")],
+      ],
+      nominals: [num("b1n"), num("b2n")],
+      min_tol: [num("b1m"), num("b2m")],
+    };
+  } catch (err) { msg("bad", err.message); return; }
+  try {
+    const data = await api(`/api/session/${state.session_id}/reprint/solve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    lastReused = !!data.reused_comparison;
+    await refresh(data.session);
+    if (data.ok) {
+      const r = data.result;
+      msg("ok", `求解成功：工位1 ±${r.t1}（${r.count1} 个灰度）、工位2 ±${r.t2}（${r.count2} 个灰度），` +
+        `乘积 ${r.product}${data.reused_comparison ? "；仅改最小容差，复用了已有比对结论" : ""}。`);
+    } else {
+      msg("bad", "无解：" + data.error.message);
+    }
+  } catch (err) { msg("bad", err.message); }
+});
+
+// 框坐标输入变化时即时重绘
+for (const id of ["b1x0","b1y0","b1x1","b1y1","b2x0","b2y0","b2x1","b2y1"]) {
+  $(id).addEventListener("input", () => { if (state) drawOverlay(); });
+}
 </script>
 </body>
 </html>

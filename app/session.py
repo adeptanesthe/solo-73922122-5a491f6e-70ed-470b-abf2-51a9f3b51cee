@@ -57,6 +57,8 @@ class Session:
     lock: threading.Lock
     # 最近一次被拒绝的候选稿（用于界面展示首个变色点），不纳入正式稿件链
     pending: dict | None = None
+    # 补晒旧版（双工位容差）状态，由 app.reprint 惰性初始化为 ReprintState
+    reprint: object | None = None
 
 
 # 进程内会话表（演示规模足够；键为 session_id）

@@ -12,6 +12,7 @@ from PIL import Image
 
 from . import dither as D
 from . import session as S
+from . import reprint as R
 
 MAX_SIDE = S.MAX_SIDE
 SAMPLE_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "sample", "sample.png")
@@ -151,6 +152,7 @@ def _session_payload(sess: S.Session) -> dict:
             ],
             "current_revision_id": rev.revision_id,
             "pending": _pending_payload(sess),
+            "reprint": R.payload(sess),
         }
 
 
@@ -267,9 +269,62 @@ def delete_strip(sid: str, index: int):
     return jsonify(_session_payload(sess))
 
 
+# ---------------------------------------------------------------- 补晒旧版
+@app.post("/api/session/<sid>/reprint/sample")
+def reprint_sample(sid: str):
+    """上传留样：与会话原图同尺寸的纯黑白 PNG，宽高各 ≤ 64。
+
+    换留样即撤下旧结果与已缓存的图像比对结论。
+    """
+
+    sess = S.get_session(sid)
+    file = request.files.get("sample") or request.files.get("image")
+    if file is None:
+        raise S.ValidationError("缺少 sample 字段")
+    arr = _load_gray_png(file.stream)
+    R.attach_sample(sess, arr)
+    return jsonify({"reprint": R.payload(sess), "session": _session_payload(sess)})
+
+
+@app.get("/api/session/<sid>/reprint/sample/image")
+def reprint_sample_image(sid: str):
+    sess = S.get_session(sid)
+    with sess.lock:
+        st = R.ensure_state(sess)
+        if st.sample is None:
+            abort(404, "尚未上传留样")
+        return send_file(_binary_png(st.sample), mimetype="image/png")
+
+
+@app.post("/api/session/<sid>/reprint/solve")
+def reprint_solve(sid: str):
+    """求解两工位容差档位。
+
+    请求体：{"boxes": [[x0,y0,x1,y1],[x0,y0,x1,y1]],
+             "nominals": [n1,n2], "min_tol": [m1,m2]}
+    只改 min_tol 时复用已缓存的图像比对结论；改框/标称值则重建。
+    """
+
+    sess = S.get_session(sid)
+    data = request.get_json(force=True)
+    try:
+        boxes = data["boxes"]
+        nominals = data["nominals"]
+        min_tol = data["min_tol"]
+    except (KeyError, TypeError) as exc:
+        raise S.ValidationError(f"参数缺失：{exc}") from exc
+    outcome = R.solve(sess, boxes, nominals, min_tol)
+    return jsonify({**outcome, "session": _session_payload(sess)})
+
+
 # ---------------------------------------------------------------- 错误处理
 @app.errorhandler(S.ValidationError)
 def _on_validation_error(err):
+    return jsonify({"error": str(err)}), 400
+
+
+@app.errorhandler(R.ReprintError)
+def _on_reprint_error(err):
     return jsonify({"error": str(err)}), 400
 
 

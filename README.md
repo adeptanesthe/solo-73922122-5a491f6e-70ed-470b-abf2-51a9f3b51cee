@@ -31,7 +31,46 @@
     旧稿及其强制色原样保留；可在"被拒候选稿"页签查看全部变色区域（绿）与首个变色点（橙十字）。
   - **所有条带内均无变色** → 接受换稿，候选稿成为当前稿，可下载新的黑白 PNG。
 
-## 4. 启动方式
+## 4. 补晒旧版：双工位平涂容差
+
+补晒旧版时，两处平涂底色由不同工位校色。制版员在会话原图（≤ 64×64）上框两个
+**不重叠矩形**，各填**标称灰度** `n_i` 与工位所需**最小容差** `m_i`；框外沿用原图。
+要求：两工位各自在 `[n_i±t_i] ∩ [0,255]` 内任取整数灰度，整图按默认
+Floyd–Steinberg 扩散后都必须与**留样**（同尺寸纯黑白 PNG）**逐像素一致**。
+
+- **求解**：选整数 `t_i ≥ m_i`，使两工位可用灰度个数之积 `c1·c2` 最大；同分取 `t1` 较大者。
+- **不逐对完整扩散**：落色固定为留样时，FS 的校正灰度是输入图的仿射函数
+  `a_p = α_p·g1 + β_p·g2 + γ_p`（α/β/γ 各由一次与引擎同序的线性传播求得）。
+  逐像素复现留样 ⟺ 每像素一个线性不等式（白 `a_p ≥ 128`，黑 `a_p < 128`），
+  可行域是半平面交；矩形可行 ⟺ 四角可行。求解只需 3 次传播 + 1 次标称核验 +
+  4 次角点证书扩散，与区间大小无关（测试断言全图扩散次数 ≤ 8）。
+- **无解分类**：标称灰度复现不了留样 → `nominal_mismatch`（标称值对不上留样）；
+  可达容差低于最低要求 → `tolerance_unmet`（容差要求无法满足，附可达上限）。
+  无解时**撤下旧结果**。
+- **缓存**：α/β/γ 约束系与标称核验（"图像比对结论"）按
+  （留样, 框, 标称值） 为键缓存——**只改最小容差**时复用重选；
+  **换留样或改框/标称值**时撤下旧结果并重建。
+
+### 演示（提高一个工位的最低要求，看两边容差此消彼长）
+
+```bash
+docker compose up --build -d          # 或本地 python -m app.server
+python3 scripts/demo_reprint.py       # 默认打 http://127.0.0.1:8000
+```
+
+演示数据由 `sample/make_reprint_case.py` 生成（`sample/reprint_gray.png` 原图、
+`sample/reprint_sample.png` 留样、`sample/reprint_case.json` 剧本）：
+
+1. 两工位最低要求 `(2,2)` → `t1=±8`（17 个灰度）、`t2=±6`（13 个），乘积 221；
+2. 只把工位 1 最低要求提高到 `10` → 复用已有比对结论重选：
+   `t1=±11`（23 个）、`t2=±4`（9 个），乘积 207——工位 1 被迫升档、工位 2 被压缩；
+3. 失败演示：错误标称值 → 标称值对不上留样；`m1=15` → 容差要求无法满足
+   （工位 1 至多 14），旧结果均被撤下。
+
+网页端（会话原图 ≤ 64×64 时）：第 5 节卡片上传留样、拖"工位框 1/2"模式在图上
+直接框选、填标称灰度与最小容差后求解；"留样"页签可查看已登记留样。
+
+## 5. 启动方式
 
 ### Docker Compose（推荐）
 
@@ -48,7 +87,7 @@ pip install -r requirements.txt
 python -m app.server          # 默认 8000 端口，可用 PORT 环境变量覆盖
 ```
 
-## 5. 网页演示流程（内置样图）
+## 6. 网页演示流程（内置样图）
 
 点击"载入内置样图"（256×256 灰度，`sample/sample.png`，由 `sample/make_sample.py` 生成）：
 
@@ -59,7 +98,7 @@ python -m app.server          # 默认 8000 端口，可用 PORT 环境变量覆
    界面显示续算起点（检查点行号）与改动行。
 4. 在"强制色叠加"页签查看蓝（强制黑）/红（强制白）标记；下载当前稿黑白 PNG。
 
-## 6. 接口一览
+## 7. 接口一览
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -72,22 +111,29 @@ python -m app.server          # 默认 8000 端口，可用 PORT 环境变量覆
 | GET  | `/api/session/<sid>/image/{gray,out,force}` | 原图/成稿/强制色叠加 PNG |
 | GET  | `/api/session/<sid>/pending/image` | 被拒候选稿变色叠加预览 |
 | GET  | `/api/session/<sid>/download` | 下载当前稿黑白 PNG |
+| POST | `/api/session/<sid>/reprint/sample` | 上传留样（multipart 字段 `sample`）：同尺寸、≤64×64、纯黑白 PNG；换留样撤下旧结果 |
+| GET  | `/api/session/<sid>/reprint/sample/image` | 查看已登记留样 PNG |
+| POST | `/api/session/<sid>/reprint/solve` | 求解容差 `{boxes:[[x0,y0,x1,y1]×2], nominals:[n1,n2], min_tol:[m1,m2]}`；只改 `min_tol` 复用比对结论 |
 
-## 7. 测试
+## 8. 测试
 
 ```bash
-python -I tests/test_engine.py   # 引擎：独立参考实现比对、续算一致性、缓存预算、性能
-python -I tests/test_api.py      # API：上传校验、条带拒绝/接受、下载等 30 项端到端检查
+python -I tests/test_engine.py    # 引擎：独立参考实现比对、续算一致性、缓存预算、性能
+python -I tests/test_api.py       # API：上传校验、条带拒绝/接受、下载等 30 项端到端检查
+python -I tests/test_reprint.py   # 补晒旧版：约束系 vs 300 对随机灰度真实扩散、求解器 vs 穷举、
+                                  #   非逐对扩散（扩散次数≤8）、失败分类与撤下、缓存复用、API 全流程
 ```
 
-## 8. 目录结构
+## 9. 目录结构
 
 ```
 app/dither.py      Floyd–Steinberg 引擎与滚动误差缓存
+app/reprint.py     补晒旧版：线性约束系、容差求解、角点证书、会话状态与缓存
 app/session.py     会话、稿件链、条带、候选稿接受/拒绝
 app/server.py      Flask 路由与 PNG 编解码
-app/templates/     单页前端（Canvas 框选、条带叠加、稿件链）
-sample/            演示样图与生成脚本
-tests/             引擎与 API 测试
+app/templates/     单页前端（Canvas 框选、条带叠加、稿件链、补晒旧版卡片）
+sample/            演示样图与生成脚本（含补晒旧版用例生成器）
+scripts/           demo_reprint.py（提高工位最低要求的演示脚本）
+tests/             引擎、API 与补晒旧版测试
 Dockerfile, docker-compose.yml, requirements.txt
 ```
